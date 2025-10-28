@@ -1929,90 +1929,94 @@ try {
             offlineIndicator.classList.add('show');
         });
         
-        // FIX: Improved sync queue management
-        function addToSyncQueue(operation) {
-            syncQueue.push(operation);
+        // ✅ Updated addToSyncQueue() - supports offline sales sync
+function addToSyncQueue(operation) {
+    // Avoid duplicate operations
+    if (syncQueue.some(op => 
+        op.type === operation.type && 
+        JSON.stringify(op.data) === JSON.stringify(operation.data)
+    )) {
+        console.log('Duplicate operation detected — skipping');
+        return;
+    }
+
+    syncQueue.push(operation);
+    localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
+
+    if (isOnline) {
+        processSyncQueue();
+    } else {
+        showNotification('Offline: Sale saved locally and will sync automatically.', 'info');
+    }
+}
+
+// ✅ Updated processSyncQueue() - supports offline to online sync
+function processSyncQueue() {
+    if (syncQueue.length === 0) return;
+
+    syncStatus.classList.add('show', 'syncing');
+    syncStatus.innerHTML = '<i class="fas fa-sync"></i> Syncing data...';
+
+    const operation = syncQueue.shift();
+
+    if (operation.synced) {
+        processNext();
+        return;
+    }
+
+    let operationPromise;
+
+    if (operation.type === 'saveSale') {
+        // Check if sale already exists before saving
+        operationPromise = db.collection('sales').doc(operation.data.id).get()
+            .then(doc => {
+                if (!doc.exists) {
+                    return db.collection('sales').doc(operation.data.id).set(operation.data);
+                } else {
+                    console.log(`Sale ${operation.data.id} already exists — skipping`);
+                    return Promise.resolve();
+                }
+            });
+    } else if (operation.type === 'saveProduct') {
+        operationPromise = db.collection('products').doc(operation.data.id).set(operation.data);
+    } else if (operation.type === 'deleteProduct') {
+        operationPromise = db.collection('products').doc(operation.id).delete();
+    } else if (operation.type === 'deleteSale') {
+        operationPromise = db.collection('sales').doc(operation.id).delete();
+    } else {
+        operationPromise = Promise.resolve();
+    }
+
+    operationPromise
+        .then(() => {
+            operation.synced = true;
             localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
-            
-            if (isOnline) {
+            processNext();
+        })
+        .catch(error => {
+            console.error('Sync error:', error);
+            syncQueue.unshift(operation);
+            localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
+            syncStatus.classList.remove('syncing');
+            syncStatus.classList.add('error');
+            syncStatus.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Sync error';
+            setTimeout(() => syncStatus.classList.remove('show', 'error'), 3000);
+        });
+
+    function processNext() {
+        setTimeout(() => {
+            if (syncQueue.length > 0) {
                 processSyncQueue();
             } else {
-                showNotification('Operation saved locally. Will sync when online.', 'info');
+                syncStatus.classList.remove('syncing');
+                syncStatus.classList.add('show');
+                syncStatus.innerHTML = '<i class="fas fa-check"></i> All data synced';
+                setTimeout(() => syncStatus.classList.remove('show'), 3000);
             }
-        }
-        
-        // FIX: Process sync queue one operation at a time
-        function processSyncQueue() {
-            if (syncQueue.length === 0) return;
-            
-            syncStatus.classList.add('show', 'syncing');
-            syncStatus.innerHTML = '<i class="fas fa-sync"></i> Syncing data...';
-            
-            // Process one operation at a time to avoid overwhelming the connection
-            const operation = syncQueue.shift();
-            
-            // Process the operation based on its type
-            let operationPromise;
-            
-            if (operation.type === 'saveProduct') {
-                operationPromise = DataModule.saveProduct(operation.data);
-            } else if (operation.type === 'saveSale') {
-                operationPromise = DataModule.saveSale(operation.data);
-            } else if (operation.type === 'deleteProduct') {
-                operationPromise = DataModule.deleteProduct(operation.id);
-            } else if (operation.type === 'deleteSale') {
-                operationPromise = DataModule.deleteSale(operation.id);
-            } else {
-                // Unknown operation type, skip it
-                operationPromise = Promise.resolve({ success: true });
-            }
-            
-            operationPromise
-                .then(result => {
-                    if (result.success) {
-                        console.log('Operation synced successfully');
-                    } else {
-                        console.error('Failed to sync operation:', result.error);
-                        // Add back to queue if failed
-                        syncQueue.unshift(operation);
-                    }
-                    
-                    // Update sync queue in localStorage
-                    localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
-                    
-                    // Process next operation after a short delay
-                    setTimeout(() => {
-                        if (syncQueue.length > 0) {
-                            processSyncQueue();
-                        } else {
-                            syncStatus.classList.remove('syncing');
-                            syncStatus.classList.add('show');
-                            syncStatus.innerHTML = '<i class="fas fa-check"></i> All data synced';
-                            
-                            setTimeout(() => {
-                                syncStatus.classList.remove('show');
-                            }, 3000);
-                        }
-                    }, 1000);
-                })
-                .catch(error => {
-                    console.error('Error processing sync operation:', error);
-                    
-                    // Add back to queue if failed
-                    syncQueue.unshift(operation);
-                    
-                    // Update sync queue in localStorage
-                    localStorage.setItem('syncQueue', JSON.stringify(syncQueue));
-                    
-                    syncStatus.classList.remove('syncing');
-                    syncStatus.classList.add('error');
-                    syncStatus.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Sync error';
-                    
-                    setTimeout(() => {
-                        syncStatus.classList.remove('show', 'error');
-                    }, 3000);
-                });
-        }
+        }, 800);
+    }
+}
+
         
         // Load sync queue from localStorage on app start
         function loadSyncQueue() {
